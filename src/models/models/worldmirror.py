@@ -7,7 +7,6 @@ import torch.nn.functional as F
 from src.models.models.visual_transformer import VisualGeometryTransformer
 from src.models.heads.camera_head import CameraHead
 from src.models.heads.dense_head import DPTHead
-from src.models.models.rasterization import GaussianSplatRenderer
 from src.models.utils.camera_utils import vector_to_camera_matrices, extrinsics_to_vector
 from src.models.utils.priors import normalize_depth, normalize_poses
 
@@ -119,6 +118,8 @@ class WorldMirror(nn.Module, PyTorchModelHubMixin):
 
         # Gaussian splatting feature head and renderer
         if self.enable_gs:
+            from src.models.models.rasterization import GaussianSplatRenderer
+
             self.gs_head = DPTHead(
                 dim_in=2 * dim, 
                 output_dim=2, 

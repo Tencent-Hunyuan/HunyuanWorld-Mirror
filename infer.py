@@ -14,13 +14,10 @@ from src.models.models.worldmirror import WorldMirror
 from src.utils.inference_utils import prepare_images_to_tensor
 from src.utils.video_utils import video_to_image_frames
 from src.models.utils.geometry import depth_to_world_coords_points
-from src.models.utils.geometry import create_pixel_coordinate_grid
 
 from src.utils.save_utils import save_depth_png, save_depth_npy, save_normal_png
 from src.utils.save_utils import save_scene_ply, save_gs_ply, save_points_ply
-from src.utils.render_utils import render_interpolated_video
 
-from src.utils.build_pycolmap_recon import build_pycolmap_reconstruction
 from src.models.utils.camera_utils import vector_to_camera_matrices
 
 # Import mask computation utilities
@@ -111,7 +108,7 @@ def create_filter_mask(
     return final_mask
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="HunyuanWorld-Mirror inference")
     parser.add_argument("--input_path", type=str, default="examples/realistic/Ireland_Landscape", help="Input can be: a directory of images; a single video file; or a directory containing multiple video files (.mp4/.avi/.mov/.webm/.gif). If directory has multiple videos, frames from all clips are extracted (using --fps) and merged in filename order.")
     parser.add_argument("--output_path", type=str, default="inference_output")
@@ -132,11 +129,27 @@ def main():
     parser.add_argument("--save_gs", action="store_true", default=True, help="Save Gaussians PLY")
     parser.add_argument("--save_rendered", action="store_true", default=True, help="Save rendered video")
     parser.add_argument("--save_colmap", action="store_true", default=True, help="Save COLMAP sparse")
+    parser.add_argument(
+        "--colmap_only", action="store_true",
+        help="Export images and COLMAP only. Skip Gaussian inference, rendering and standalone maps.",
+    )
     # Conditioning flags
     parser.add_argument("--cond_pose", action="store_true", help="Use camera pose conditioning if available")
     parser.add_argument("--cond_intrinsics", action="store_true", help="Use intrinsics conditioning if available")
     parser.add_argument("--cond_depth", action="store_true", help="Use depth conditioning if available")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.colmap_only:
+        args.save_pointmap = args.save_depth = args.save_normal = False
+        args.save_gs = args.save_rendered = False
+    return args
+
+
+def main():
+    args = parse_args()
+    if args.save_colmap:
+        from src.utils.build_pycolmap_recon import build_pycolmap_reconstruction
+    if args.save_rendered:
+        from src.utils.render_utils import render_interpolated_video
 
     # Print inference parameters
     print(f"🔧 Configuration:")
@@ -153,7 +166,9 @@ def main():
 
     # 1) Init model - This requires internet access or the huggingface hub cache to be pre-downloaded
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = WorldMirror.from_pretrained("tencent/HunyuanWorld-Mirror").to(device)
+    # COLMAP still uses point confidence, normals and depth for filtering.
+    model_options = {"enable_gs": False} if args.colmap_only else {}
+    model = WorldMirror.from_pretrained("tencent/HunyuanWorld-Mirror", **model_options).to(device)
     model.eval()
     
     input_path = Path(args.input_path)
@@ -407,10 +422,6 @@ def main():
         colors_list = []
         xyf_list = []
 
-        # Precompute pixel coordinate grid (XYF) like demo_colmap
-        xyf_grid = create_pixel_coordinate_grid(num_frames=S, height=H, width=W)  # [S,H,W,3] float32
-        xyf_grid = xyf_grid.astype(np.int32)
-        
         # Calculate scaling factors to map from processed to resized coordinates
         scale_x = final_width / W
         scale_y = final_height / H
@@ -431,23 +442,29 @@ def main():
             filter_mask_frame = torch.from_numpy(final_mask[i]).to(mask.device)  # [H, W]
             valid = mask[0] & filter_mask_frame  # Combine depth validity with filter mask
             
-            if valid.sum().item() == 0:
+            # Keep only selected pixels, in the same row-major order as
+            # boolean indexing. Stage each frame on CPU for the COLMAP writer.
+            rows, cols = np.nonzero(valid.cpu().numpy())
+            if not rows.size:
                 continue
-            xyf_np = xyf_grid[i][valid.cpu().numpy()]  # [N,3] int32
-            xyf_list.append(torch.from_numpy(xyf_np).to(valid.device))
-            points_list.append(pts_i[0][valid])
-            colors_list.append(img_colors[valid])
+            xyf = np.empty((len(rows), 3), dtype=np.int32)
+            xyf[:, 0], xyf[:, 1], xyf[:, 2] = cols, rows, i
+            xyf_list.append(xyf)
+            points_list.append(pts_i[0][valid].float().cpu().numpy())
+            colors_list.append(img_colors[valid].cpu().numpy())
 
-        all_pts = torch.cat(points_list, dim=0)
-        all_cols = torch.cat(colors_list, dim=0)
-        all_xyf = torch.cat(xyf_list, dim=0)
+        if not points_list:
+            raise ValueError("No valid points remain after COLMAP filtering.")
 
         # Convert to numpy
         extrinsics = extrinsics.detach().cpu().numpy()
         intrinsics = intrinsics.detach().cpu().numpy()
-        f_pts = all_pts.detach().cpu().to(torch.float32).numpy()
-        f_cols = all_cols.detach().cpu().to(torch.uint8).numpy()
-        f_xyf = all_xyf.detach().cpu().to(torch.int32).numpy()
+        f_pts = np.concatenate(points_list)
+        del points_list
+        f_cols = np.concatenate(colors_list)
+        del colors_list
+        f_xyf = np.concatenate(xyf_list)
+        del xyf_list
         
         # Scale 2D coordinates from processed image to resized image resolution (if still valid)
         f_xyf[:, 0] = (f_xyf[:, 0] * scale_x).astype(np.int32)  # x coordinates

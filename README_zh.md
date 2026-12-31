@@ -219,6 +219,14 @@ sh = splats["sh"][0].reshape(-1, 1, 3)         # 高斯球谐函数：[N, 1, 3]
 - 使用3D高斯渲染新视图
 - 将3D高斯点云结果和相机参数导出为 COLMAP 格式
 
+仅需要 COLMAP 重建时，可跳过高斯点初始化和视频渲染。
+
+```shell
+python infer.py --input_path /path/to/images --output_path /path/to/output --colmap_only
+```
+
+此模式仅输出 `images/`、`images_resized/` 和 `sparse/0/`，会覆盖其他导出选项。运行时跳过高斯预测头和渲染器，无需安装 gsplat。为保持 COLMAP 过滤结果一致，仍会计算点置信度、深度和法线。多视图特征和最终重建数据占用的内存仍随图像数量增加。
+
 
 ## 🎯 后期 3DGS 优化（可选）
 
