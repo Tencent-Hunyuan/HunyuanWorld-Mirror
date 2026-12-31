@@ -226,6 +226,14 @@ For advanced usage, see `infer.py` which provides additional features:
 - Render novel views using 3D Gaussians
 - Export 3D Gaussian Splatting results and camera parameters to COLMAP format
 
+For a COLMAP reconstruction without Gaussian initialization or video rendering:
+
+```shell
+python infer.py --input_path /path/to/images --output_path /path/to/output --colmap_only
+```
+
+This mode writes `images/`, `images_resized/` and `sparse/0/` and overrides the other export flags. It skips the Gaussian head and renderer, so the command does not require gsplat. Point confidence, depth and normals are still computed for the same COLMAP filtering. Multi-view features and the final reconstruction still scale with the number of images.
+
 ## 🎯 Post 3DGS Optimization (Optional)
 
 ### Install dependencies
