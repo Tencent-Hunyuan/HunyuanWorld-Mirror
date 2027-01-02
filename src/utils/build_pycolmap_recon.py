@@ -33,11 +33,21 @@ def _setup_camera_object(frame_idx, cam_matrices, img_dims, model_type, use_shar
     )
 
 
-def _process_frame_points(scene_points, point_coords, frame_idx):
-    """Extract and process 2D points belonging to specific frame."""
-    frame_mask = point_coords[:, 2].astype(np.int32) == frame_idx
-    valid_indices = np.nonzero(frame_mask)[0]
-    
+def _frame_point_indices(point_coords, num_frames):
+    """Yield original row indices in observation order, including empty frames."""
+    frame_ids = point_coords[:, 2].astype(np.int32, copy=False)
+    # infer.py concatenates points in frame order. Only allocate a permutation
+    # for interleaved inputs, keeping the original order within each frame.
+    order = None
+    if np.any(frame_ids[1:] < frame_ids[:-1]):
+        order = np.argsort(frame_ids, kind="stable")
+    edges = np.searchsorted(frame_ids, np.arange(num_frames + 1, dtype=np.int32), sorter=order)
+    for start, end in zip(edges[:-1], edges[1:]):
+        yield range(start, end) if order is None else order[start:end]
+
+
+def _process_frame_points(scene_points, point_coords, frame_idx, valid_indices):
+    """Attach 2D observations and update their 3D tracks."""
     point2d_list = []
     for idx, batch_idx in enumerate(valid_indices):
         point3d_id = batch_idx + 1
@@ -79,7 +89,7 @@ def build_pycolmap_reconstruction(
     current_camera = None
     
     # Process each frame
-    for frame_idx in range(num_frames):
+    for frame_idx, indices in enumerate(_frame_point_indices(pixel_coords, num_frames)):
         # Setup camera if needed
         if current_camera is None or not shared_camera_model:
             current_camera = _setup_camera_object(
@@ -101,7 +111,7 @@ def build_pycolmap_reconstruction(
         )
         
         # Process 2D points for this frame
-        frame_points = _process_frame_points(scene, pixel_coords, frame_idx)
+        frame_points = _process_frame_points(scene, pixel_coords, frame_idx, indices)
         
         # Set image points and registration status
         try:
